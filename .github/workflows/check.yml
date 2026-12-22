@@ -18,11 +18,34 @@ jobs:
           toolchain: 1.97.1
           targets: aarch64-linux-android
       - run: python3 kit/scripts/apply_android_feature_patch.py openzt2
-      - working-directory: openzt2
+      - name: Siapkan source vkd3d dan MojoShader
+        run: |
+          set -e
+          VREV=$(grep -oP 'vkd3d\.git\?rev=\K[0-9a-f]+' openzt2/flake.nix)
+          MREV=$(grep -oP 'icculus/mojoshader/\K[0-9a-f]+' openzt2/flake.nix)
+          fetch() {
+            git init -q "$1"
+            git -C "$1" fetch -q --depth 1 "$2" "$3"
+            git -C "$1" checkout -q FETCH_HEAD
+          }
+          fetch vkd3d https://gitlab.winehq.org/wine/vkd3d.git "$VREV"
+          fetch mojoshader https://github.com/icculus/mojoshader.git "$MREV"
+          for p in openzt2/patches/vkd3d/*.patch; do patch -d vkd3d -p1 < "$p"; done
+          for p in openzt2/patches/mojoshader/*.patch; do patch -d mojoshader -p1 < "$p"; done
+          mkdir -p deps/include/vkd3d deps/pkgconfig
+          cp vkd3d/include/*.h deps/include/vkd3d/
+          printf '%s\n' "Name: libvkd3d-shader" "Description: header saja" "Version: 2.0" \
+            "Cflags: -I$PWD/deps/include -I$PWD/deps/include/vkd3d" \
+            > deps/pkgconfig/libvkd3d-shader.pc
+      - name: Cek kompilasi
+        working-directory: openzt2
         run: |
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           export CC_aarch64_linux_android="$BIN/aarch64-linux-android26-clang"
           export CXX_aarch64_linux_android="$BIN/aarch64-linux-android26-clang++"
           export AR_aarch64_linux_android="$BIN/llvm-ar"
+          export PKG_CONFIG_ALLOW_CROSS=1
+          export PKG_CONFIG_PATH="$GITHUB_WORKSPACE/deps/pkgconfig"
+          export MOJOSHADER_DIR="$GITHUB_WORKSPACE/mojoshader"
           cargo +1.97.1 check -p openzt2_game --target=aarch64-linux-android
