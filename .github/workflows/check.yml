@@ -89,6 +89,9 @@ jobs:
       - name: Patch Android
         run: |
           python3 kit/scripts/apply_android_feature_patch.py openzt2
+          # Test for the Adreno "device lost" crash: use Bevy's fallback drawing path on Android.
+          sed -i 's/|| is_non_supported_android_device(&adapter_info)$/|| cfg!(target_os = "android")\n&/' openzt2/vendor/bevy_render/src/batching/gpu_preprocessing.rs
+          grep -q '|| cfg!(target_os = "android")' openzt2/vendor/bevy_render/src/batching/gpu_preprocessing.rs
           printf '\n[lib]\ncrate-type = ["rlib", "cdylib"]\n' >> openzt2/crates/game/Cargo.toml
           sed -i 's/^\( *\)add_default_bevy_platform_plugins(&mut game_application);$/&\n\1#[cfg(target_os = "android")]\n\1add_android_touch_controls(\&mut game_application);/' openzt2/crates/game/src/lib.rs
           grep -q 'add_android_touch_controls(&mut game_application);' openzt2/crates/game/src/lib.rs
