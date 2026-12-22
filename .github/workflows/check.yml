@@ -75,9 +75,23 @@ jobs:
           }
 
           #[cfg(target_os = "android")]
+          fn record_android_logs() {
+              // An app can read its own logcat entries without extra permission.
+              let _ = std::process::Command::new("/system/bin/logcat")
+                  .args(["-v", "time", "-f", "/storage/emulated/0/ZT2/log.txt"])
+                  .spawn();
+              let previous = std::panic::take_hook();
+              std::panic::set_hook(Box::new(move |info| {
+                  let _ = std::fs::write("/storage/emulated/0/ZT2/panic.txt", info.to_string());
+                  previous(info);
+              }));
+          }
+
+          #[cfg(target_os = "android")]
           #[bevy::prelude::bevy_main]
           fn main() {
               point_to_android_game_files();
+              record_android_logs();
               run_game_application_from_process_arguments()
                   .unwrap_or_else(|error| panic!("could not start OpenZT2: {error}"));
           }
