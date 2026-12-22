@@ -173,9 +173,13 @@ jobs:
               release_next: bool,
               camera: bool,
               anchor: Option<(bevy::prelude::Vec2, f32)>,
+              start: bevy::prelude::Vec2,
+              last: bevy::prelude::Vec2,
+              panning: bool,
           }
 
-          // One finger = left mouse button. Two fingers = move the camera and pinch to zoom.
+          // One finger: tap = click, swipe = move the camera, hold then drag = left drag.
+          // Two fingers = move the camera and pinch to zoom.
           #[cfg(target_os = "android")]
           fn touch_as_mouse(
               mut state: Local<TouchMouse>,
@@ -217,8 +221,11 @@ jobs:
                   if touch.phase == TouchPhase::Started && state.fingers.len() == 1 && !state.camera {
                       state.primary = Some(touch.id);
                       state.waited = 0.0;
+                      state.start = touch.position;
+                      state.panning = false;
                   }
                   if state.primary == Some(touch.id) && !state.camera {
+                      state.last = touch.position;
                       window_events.write(WindowEvent::CursorMoved(RawCursorMoved {
                           window: entity,
                           physical_position: touch.position.as_dvec2() * scale,
@@ -259,6 +266,30 @@ jobs:
                       state.camera = false;
                   }
               }
+              if state.primary.is_some() && !state.down {
+                  state.waited += time.delta_secs();
+                  let drag = state.last - state.start;
+                  // Moving before the hold time is over means the player wants to pan.
+                  if state.waited < 0.35 && drag.length() > 20.0 {
+                      state.panning = true;
+                  }
+                  if state.panning {
+                      wanted = [drag.x > 20.0, drag.x < -20.0, drag.y > 20.0, drag.y < -20.0,
+                          false, false];
+                      if lifted {
+                          wanted = [false; 6];
+                          state.primary = None;
+                          state.panning = false;
+                      }
+                  } else if lifted || state.waited >= 0.35 {
+                      button(ButtonState::Pressed, &mut window_events);
+                      state.down = true;
+                      state.release_next = lifted;
+                  }
+              } else if state.down && lifted {
+                  state.release_next = true;
+              }
+
               let codes = [KeyCode::ArrowLeft, KeyCode::ArrowRight, KeyCode::ArrowUp,
                   KeyCode::ArrowDown, KeyCode::Equal, KeyCode::Minus];
               for (code, on) in codes.into_iter().zip(wanted) {
@@ -267,18 +298,6 @@ jobs:
                   } else if keys.pressed(code) {
                       keys.release(code);
                   }
-              }
-
-              // Wait briefly before pressing, so a second finger can arrive without clicking.
-              if state.primary.is_some() && !state.down {
-                  state.waited += time.delta_secs();
-                  if state.waited >= 0.08 || lifted {
-                      button(ButtonState::Pressed, &mut window_events);
-                      state.down = true;
-                      state.release_next = lifted;
-                  }
-              } else if state.down && lifted {
-                  state.release_next = true;
               }
           }
 
@@ -380,12 +399,18 @@ jobs:
               """            .push(failed_animation_clip_asset_key);
               }
               // ZT2PREFETCH
+              // At most 4 clips in the queue, so clips needed right now are not stuck behind.
+              let busy: usize = animation_set_assets
+                  .iter()
+                  .map(|(_, set)| set.pending_animation_clip_source_asset_handles.len())
+                  .sum();
               let wanted: Vec<_> = animation_set_assets
                   .iter()
                   .filter_map(|(id, set)| {
                       let pending = &set.pending_animation_clip_source_asset_handles;
                       let failed = &set.failed_animation_clip_asset_keys;
-                      if pending.len() >= 2
+                      if !pending.is_empty()
+                          || set.animation_clips.len() >= 12
                           || set.animation_clips.len() + pending.len() + failed.len()
                               >= set.animation_clip_source_references.len()
                       {
@@ -405,6 +430,7 @@ jobs:
                           })?;
                       Some((id, key.clone()))
                   })
+                  .take(4usize.saturating_sub(busy))
                   .collect();
               for (id, key) in wanted {
                   if let Some(mut set) = animation_set_assets.get_mut(id) {
