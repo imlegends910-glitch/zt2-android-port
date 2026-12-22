@@ -136,68 +136,7 @@ jobs:
 
           #[cfg(target_os = "android")]
           #[derive(Default)]
-          struct TouchMouse {
-              finger: Option<u64>,
-              press_next: bool,
-              down: bool,
-              release_next: bool,
-          }
-
-          // The game UI only reacts to a mouse, so the first finger acts as the left button.
-          #[cfg(target_os = "android")]
-          fn touch_as_mouse(
-              mut state: Local<TouchMouse>,
-              mut touches: MessageReader<bevy::input::touch::TouchInput>,
-              window: Single<(Entity, &Window), With<bevy::window::PrimaryWindow>>,
-              mut window_events: MessageWriter<bevy::window::WindowEvent>,
-              mut buttons: MessageWriter<bevy::input::mouse::MouseButtonInput>,
-          ) {
-              use bevy::input::{mouse::MouseButtonInput, touch::TouchPhase, ButtonState};
-              use bevy::window::{RawCursorMoved, WindowEvent};
-
-              let (entity, window) = window.into_inner();
-
-              // Press and release happen in later frames so the UI sees the cursor first
-              // and a very quick tap is not lost.
-              let change = if state.press_next {
-                  state.press_next = false;
-                  state.down = true;
-                  Some(ButtonState::Pressed)
-              } else if state.down && state.release_next {
-                  state.down = false;
-                  state.release_next = false;
-                  state.finger = None;
-                  Some(ButtonState::Released)
-              } else {
-                  None
-              };
-              if let Some(change) = change {
-                  let input = MouseButtonInput {
-                      button: MouseButton::Left,
-                      state: change,
-                      window: entity,
-                  };
-                  buttons.write(input);
-                  window_events.write(WindowEvent::MouseButtonInput(input));
-              }
-
-              for touch in touches.read() {
-                  match touch.phase {
-                      TouchPhase::Started if state.finger.is_none() => {
-                          state.finger = Some(touch.id);
-                          state.press_next = true;
-                      }
-                      _ if state.finger != Some(touch.id) => continue,
-                      TouchPhase::Ended | TouchPhase::Canceled => state.release_next = true,
-                      _ => {}
-                  }
-                  // Bevy stores this as the window's cursor position, which the game reads.
-                  window_events.write(WindowEvent::CursorMoved(RawCursorMoved {
-                      window: entity,
-                      physical_position: touch.position.as_dvec2() * f64::from(window.scale_factor()),
-                  }));
-              }
-          }
+          struct TouchMouse {}
 
           #[cfg(target_os = "android")]
           fn add_android_touch_controls(app: &mut App) {
@@ -212,6 +151,306 @@ jobs:
               );
           }
           RUST
+      - name: Patch kamera dua jari
+        run: |
+          python3 - openzt2 <<'PY'
+          #!/usr/bin/env python3
+          """Two-finger camera (pan + pinch zoom) and FPS log. Run AFTER the workflow appends to lib.rs."""
+          import sys
+          from pathlib import Path
+
+          START = '#[cfg(target_os = "android")]\n#[derive(Default)]\nstruct TouchMouse'
+          END = '#[cfg(target_os = "android")]\nfn add_android_touch_controls'
+          HOOK = "touch_as_mouse.before(bevy::picking::PickingSystems::Input),"
+
+          CODE = r'''#[cfg(target_os = "android")]
+          #[derive(Default)]
+          struct TouchMouse {
+              fingers: Vec<(u64, bevy::prelude::Vec2)>,
+              primary: Option<u64>,
+              waited: f32,
+              down: bool,
+              release_next: bool,
+              camera: bool,
+              anchor: Option<(bevy::prelude::Vec2, f32)>,
+          }
+
+          // One finger = left mouse button. Two fingers = move the camera and pinch to zoom.
+          #[cfg(target_os = "android")]
+          fn touch_as_mouse(
+              mut state: Local<TouchMouse>,
+              time: bevy::prelude::Res<bevy::prelude::Time<bevy::time::Real>>,
+              mut keys: bevy::prelude::ResMut<bevy::prelude::ButtonInput<bevy::prelude::KeyCode>>,
+              mut touches: MessageReader<bevy::input::touch::TouchInput>,
+              window: Single<(Entity, &Window), With<bevy::window::PrimaryWindow>>,
+              mut window_events: MessageWriter<bevy::window::WindowEvent>,
+              mut buttons: MessageWriter<bevy::input::mouse::MouseButtonInput>,
+          ) {
+              use bevy::input::{mouse::MouseButtonInput, touch::TouchPhase, ButtonState};
+              use bevy::prelude::KeyCode;
+              use bevy::window::{RawCursorMoved, WindowEvent};
+
+              let (entity, window) = window.into_inner();
+              let scale = f64::from(window.scale_factor());
+              let mut button = |state_now: ButtonState, events: &mut MessageWriter<WindowEvent>| {
+                  let input = MouseButtonInput { button: MouseButton::Left, state: state_now, window: entity };
+                  buttons.write(input);
+                  events.write(WindowEvent::MouseButtonInput(input));
+              };
+
+              if state.release_next {
+                  button(ButtonState::Released, &mut window_events);
+                  state.release_next = false;
+                  state.down = false;
+                  state.primary = None;
+              }
+
+              let mut lifted = false;
+              for touch in touches.read() {
+                  state.fingers.retain(|(id, _)| *id != touch.id);
+                  match touch.phase {
+                      TouchPhase::Ended | TouchPhase::Canceled => {
+                          lifted |= state.primary == Some(touch.id);
+                      }
+                      _ => state.fingers.push((touch.id, touch.position)),
+                  }
+                  if touch.phase == TouchPhase::Started && state.fingers.len() == 1 && !state.camera {
+                      state.primary = Some(touch.id);
+                      state.waited = 0.0;
+                  }
+                  if state.primary == Some(touch.id) && !state.camera {
+                      window_events.write(WindowEvent::CursorMoved(RawCursorMoved {
+                          window: entity,
+                          physical_position: touch.position.as_dvec2() * scale,
+                      }));
+                  }
+              }
+
+              if state.fingers.len() >= 2 && !state.camera {
+                  state.camera = true;
+                  if state.down {
+                      // Move the cursor away first so cancelling does not click anything.
+                      window_events.write(WindowEvent::CursorMoved(RawCursorMoved {
+                          window: entity,
+                          physical_position: bevy::math::DVec2::new(-1.0, -1.0),
+                      }));
+                      button(ButtonState::Released, &mut window_events);
+                      state.down = false;
+                  }
+                  state.primary = None;
+              }
+
+              // [left, right, up, down, zoom in, zoom out]
+              let mut wanted = [false; 6];
+              if state.camera {
+                  if state.fingers.len() >= 2 {
+                      let (a, b) = (state.fingers[0].1, state.fingers[1].1);
+                      let now = ((a + b) * 0.5, a.distance(b));
+                      let start = *state.anchor.get_or_insert(now);
+                      let drag = now.0 - start.0;
+                      let pinch = now.1 - start.1;
+                      // The map follows the fingers, so the camera goes the opposite way.
+                      wanted = [drag.x > 30.0, drag.x < -30.0, drag.y > 30.0, drag.y < -30.0,
+                          pinch > 60.0, pinch < -60.0];
+                  } else {
+                      state.anchor = None;
+                  }
+                  if state.fingers.is_empty() {
+                      state.camera = false;
+                  }
+              }
+              let codes = [KeyCode::ArrowLeft, KeyCode::ArrowRight, KeyCode::ArrowUp,
+                  KeyCode::ArrowDown, KeyCode::Equal, KeyCode::Minus];
+              for (code, on) in codes.into_iter().zip(wanted) {
+                  if on {
+                      keys.press(code);
+                  } else if keys.pressed(code) {
+                      keys.release(code);
+                  }
+              }
+
+              // Wait briefly before pressing, so a second finger can arrive without clicking.
+              if state.primary.is_some() && !state.down {
+                  state.waited += time.delta_secs();
+                  if state.waited >= 0.08 || lifted {
+                      button(ButtonState::Pressed, &mut window_events);
+                      state.down = true;
+                      state.release_next = lifted;
+                  }
+              } else if state.down && lifted {
+                  state.release_next = true;
+              }
+          }
+
+          // Writes FPS and the longest frame to log.txt every 5 seconds.
+          #[cfg(target_os = "android")]
+          fn log_frame_times(
+              time: bevy::prelude::Res<bevy::prelude::Time<bevy::time::Real>>,
+              mut total: Local<(f32, u32, f32)>,
+          ) {
+              let delta = time.delta_secs();
+              total.0 += delta;
+              total.1 += 1;
+              total.2 = total.2.max(delta);
+              if total.0 >= 5.0 {
+                  bevy::log::info!("ZT2PERF fps={:.1} worst_ms={:.0}", total.1 as f32 / total.0, total.2 * 1000.0);
+                  *total = (0.0, 0, 0.0);
+              }
+          }
+
+          '''
+
+          def main():
+              lib = Path(sys.argv[1]) / "crates/game/src/lib.rs"
+              text = lib.read_text(encoding="utf-8")
+              if "ZT2PERF" in text:
+                  print("Already patched.")
+                  return
+              for marker in (START, END, HOOK):
+                  if text.count(marker) != 1:
+                      sys.exit(f"ERROR: marker not found exactly once: {marker!r}")
+              a, b = text.index(START), text.index(END)
+              text = text[:a] + CODE + text[b:]
+              text = text.replace(HOOK, HOOK + "\n        )\n        .add_systems(\n            bevy::prelude::Last,\n            log_frame_times,")
+              lib.write_text(text, encoding="utf-8")
+              print("PATCHED: two-finger camera + FPS log")
+
+          if __name__ == "__main__":
+              main()
+          PY
+      - name: Patch delay suara dan animasi
+        run: |
+          python3 - openzt2 <<'PY'
+          #!/usr/bin/env python3
+          """Keep loaded sounds in memory, and log when animation clips finish loading."""
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1]) / "crates/game-assets/src"
+
+          def replace(folder, old, new, done):
+              hits = []
+              for path in (root / folder).rglob("*.rs"):
+                  text = path.read_text(encoding="utf-8")
+                  if done in text:
+                      print(f"Already patched: {path}")
+                      return
+                  if old in text:
+                      hits.append((path, text))
+              if len(hits) != 1 or hits[0][1].count(old) != 1:
+                  sys.exit(f"ERROR: expected exactly one match in {folder}")
+              path, text = hits[0]
+              path.write_text(text.replace(old, new), encoding="utf-8")
+              print(f"PATCHED: {path}")
+
+          # Without a kept handle the clip is freed after playing and read from .z2f again.
+          replace(
+              "audio",
+              ".map(|index| server.load(self.clip_paths[index].1.to_string()))",
+              """.map(|index| {
+                          static KEPT: std::sync::Mutex<
+                              std::collections::BTreeMap<String, Handle<AudioSource>>,
+                          > = std::sync::Mutex::new(std::collections::BTreeMap::new());
+                          let path = self.clip_paths[index].1.to_string();
+                          KEPT.lock()
+                              .unwrap_or_else(std::sync::PoisonError::into_inner)
+                              .entry(path.clone())
+                              .or_insert_with(|| server.load(path))
+                              .clone()
+                      })""",
+              "static KEPT",
+          )
+
+          replace(
+              "animation/animation_set_clip_hydration",
+              "    for (animation_set_asset_id, loaded_animation_clip_record) in loaded_animation_clip_records {",
+              """    if !loaded_animation_clip_records.is_empty() {
+                  info!("ZT2ANIM loaded {} clips", loaded_animation_clip_records.len());
+              }
+              for (animation_set_asset_id, loaded_animation_clip_record) in loaded_animation_clip_records {""",
+              "ZT2ANIM",
+          )
+
+          # Clips are normally loaded only when first needed. Load them ahead, at most 2 per set at once.
+          replace(
+              "animation/animation_set_clip_hydration",
+              """            .push(failed_animation_clip_asset_key);
+              }
+          }""",
+              """            .push(failed_animation_clip_asset_key);
+              }
+              // ZT2PREFETCH
+              let wanted: Vec<_> = animation_set_assets
+                  .iter()
+                  .filter_map(|(id, set)| {
+                      let pending = &set.pending_animation_clip_source_asset_handles;
+                      let failed = &set.failed_animation_clip_asset_keys;
+                      if pending.len() >= 2
+                          || set.animation_clips.len() + pending.len() + failed.len()
+                              >= set.animation_clip_source_references.len()
+                      {
+                          return None;
+                      }
+                      let key = set
+                          .animation_clip_source_references
+                          .iter()
+                          .map(|reference| &reference.animation_clip_asset_key)
+                          .find(|key| {
+                              !failed.contains(key)
+                                  && !pending.iter().any(|(other, _)| &other == key)
+                                  && !set
+                                      .animation_clips
+                                      .iter()
+                                      .any(|clip| &clip.animation_clip_asset_key == *key)
+                          })?;
+                      Some((id, key.clone()))
+                  })
+                  .collect();
+              for (id, key) in wanted {
+                  if let Some(mut set) = animation_set_assets.get_mut(id) {
+                      set.request_animation_clip_asset_load(&asset_server, &key);
+                  }
+              }
+          }""",
+              "ZT2PREFETCH",
+          )
+          PY
+      - name: Patch buka game lebih cepat
+        run: |
+          python3 - openzt2 <<'PY'
+          import sys
+          from pathlib import Path
+
+          # Index .z2f from the zip's central directory only, instead of opening every entry.
+          path = Path(sys.argv[1]) / "crates/z2f/src/archive_overlay/mod.rs"
+          text = path.read_text(encoding="utf-8")
+          start = "                let entry = archive.by_index(entry_index)"
+          end = "                archive_entries.insert("
+          assert text.count(start) == 1 and text.count(end) == 1
+          new = """                let Some(entry_name) = archive.name_for_index(entry_index) else {
+                              continue;
+                          };
+                          if entry_name.ends_with('/') || entry_name.ends_with('\\\\') {
+                              continue;
+                          }
+                          let source = PathBuf::from(entry_name);
+                          if entry_name.contains('\\0')
+                              || !source.components().all(|part| {
+                                  matches!(
+                                      part,
+                                      std::path::Component::Normal(_) | std::path::Component::CurDir
+                                  )
+                              })
+                          {
+                              continue;
+                          }
+          """
+          text = text[:text.index(start)] + new + text[text.index(end):]
+          old = "let mut archive = ZipArchive::new(file)"
+          assert text.count(old) == 1
+          path.write_text(text.replace(old, "let archive = ZipArchive::new(file)"), encoding="utf-8")
+          print("PATCHED: faster archive indexing")
+          PY
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: openzt2
