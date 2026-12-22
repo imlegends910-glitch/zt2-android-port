@@ -1,0 +1,28 @@
+name: OpenZT2 Android ARM64 check
+on:
+  workflow_dispatch:
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: overyonder/openzt2
+          ref: dev
+          path: openzt2
+      - uses: actions/checkout@v4
+        with:
+          path: kit
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.97.1
+          targets: aarch64-linux-android
+      - run: python3 kit/scripts/apply_android_feature_patch.py openzt2
+      - working-directory: openzt2
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$BIN/aarch64-linux-android26-clang"
+          export CXX_aarch64_linux_android="$BIN/aarch64-linux-android26-clang++"
+          export AR_aarch64_linux_android="$BIN/llvm-ar"
+          cargo +1.97.1 check -p openzt2_game --target aarch64-linux
