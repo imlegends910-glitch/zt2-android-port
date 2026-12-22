@@ -493,6 +493,20 @@ jobs:
           let cpu: u64 = stat.rsplit(')').next().unwrap_or("").split_whitespace()
               .skip(11).take(2).filter_map(|v| v.parse::<u64>().ok()).sum();
           bevy::log::info!("ZT2LOAD cpu_ticks={cpu} {}", io.replace('\n', " "));
+          let mut threads: Vec<(u64, String)> = std::fs::read_dir("/proc/self/task")
+              .into_iter().flatten().flatten()
+              .filter_map(|task| {
+                  let stat = std::fs::read_to_string(task.path().join("stat")).ok()?;
+                  let (head, tail) = stat.rsplit_once(')')?;
+                  let (id, name) = head.split_once(" (")?;
+                  let ticks: u64 = tail.split_whitespace().skip(11).take(2)
+                      .filter_map(|v| v.parse::<u64>().ok()).sum();
+                  Some((ticks, format!("{name}#{id}")))
+              })
+              .collect();
+          threads.sort_by(|a, b| b.0.cmp(&a.0));
+          threads.truncate(12);
+          bevy::log::info!("ZT2THREAD {threads:?}");
           '''
           path.write_text(text.replace(marker, code + marker), encoding="utf-8")
           print("PATCHED: loading measurement")
