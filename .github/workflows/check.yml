@@ -90,6 +90,8 @@ jobs:
         run: |
           python3 kit/scripts/apply_android_feature_patch.py openzt2
           printf '\n[lib]\ncrate-type = ["rlib", "cdylib"]\n' >> openzt2/crates/game/Cargo.toml
+          sed -i 's/^\( *\)add_default_bevy_platform_plugins(&mut game_application);$/&\n\1#[cfg(target_os = "android")]\n\1add_android_touch_controls(\&mut game_application);/' openzt2/crates/game/src/lib.rs
+          grep -q 'add_android_touch_controls(&mut game_application);' openzt2/crates/game/src/lib.rs
           cat >> openzt2/crates/game/src/lib.rs <<'RUST'
 
           #[cfg(target_os = "android")]
@@ -127,6 +129,84 @@ jobs:
               record_android_logs();
               run_game_application_from_process_arguments()
                   .unwrap_or_else(|error| panic!("could not start OpenZT2: {error}"));
+          }
+
+          #[cfg(target_os = "android")]
+          #[derive(Default)]
+          struct TouchMouse {
+              finger: Option<u64>,
+              press_next: bool,
+              down: bool,
+              release_next: bool,
+          }
+
+          // The game UI only reacts to a mouse, so the first finger acts as the left button.
+          #[cfg(target_os = "android")]
+          fn touch_as_mouse(
+              mut state: Local<TouchMouse>,
+              mut touches: MessageReader<bevy::input::touch::TouchInput>,
+              window: Single<(Entity, &Window), With<bevy::window::PrimaryWindow>>,
+              mut window_events: MessageWriter<bevy::window::WindowEvent>,
+              mut buttons: MessageWriter<bevy::input::mouse::MouseButtonInput>,
+          ) {
+              use bevy::input::{mouse::MouseButtonInput, touch::TouchPhase, ButtonState};
+              use bevy::window::{RawCursorMoved, WindowEvent};
+
+              let (entity, window) = window.into_inner();
+
+              // Press and release happen in later frames so the UI sees the cursor first
+              // and a very quick tap is not lost.
+              let change = if state.press_next {
+                  state.press_next = false;
+                  state.down = true;
+                  Some(ButtonState::Pressed)
+              } else if state.down && state.release_next {
+                  state.down = false;
+                  state.release_next = false;
+                  state.finger = None;
+                  Some(ButtonState::Released)
+              } else {
+                  None
+              };
+              if let Some(change) = change {
+                  let input = MouseButtonInput {
+                      button: MouseButton::Left,
+                      state: change,
+                      window: entity,
+                  };
+                  buttons.write(input);
+                  window_events.write(WindowEvent::MouseButtonInput(input));
+              }
+
+              for touch in touches.read() {
+                  match touch.phase {
+                      TouchPhase::Started if state.finger.is_none() => {
+                          state.finger = Some(touch.id);
+                          state.press_next = true;
+                      }
+                      _ if state.finger != Some(touch.id) => continue,
+                      TouchPhase::Ended | TouchPhase::Canceled => state.release_next = true,
+                      _ => {}
+                  }
+                  // Bevy stores this as the window's cursor position, which the game reads.
+                  window_events.write(WindowEvent::CursorMoved(RawCursorMoved {
+                      window: entity,
+                      physical_position: touch.position.as_dvec2() * f64::from(window.scale_factor()),
+                  }));
+              }
+          }
+
+          #[cfg(target_os = "android")]
+          fn add_android_touch_controls(app: &mut App) {
+              // Bevy's own touch pointer is off so one tap is not handled twice.
+              app.insert_resource(bevy::picking::input::PointerInputSettings {
+                  is_touch_enabled: false,
+                  is_mouse_enabled: true,
+              })
+              .add_systems(
+                  First,
+                  touch_as_mouse.before(bevy::picking::PickingSystems::Input),
+              );
           }
           RUST
       - uses: Swatinem/rust-cache@v2
