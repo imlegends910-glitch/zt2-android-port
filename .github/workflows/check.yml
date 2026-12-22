@@ -451,6 +451,11 @@ jobs:
           path.write_text(text.replace(old, "let archive = ZipArchive::new(file)"), encoding="utf-8")
           print("PATCHED: faster archive indexing")
           PY
+      - name: Patch v1.2 (drag, animasi, ukur loading)
+        run: |
+          python3 - openzt2 <<'PY'
+          __V12__
+          PY
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: openzt2
