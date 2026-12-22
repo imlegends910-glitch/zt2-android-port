@@ -2,7 +2,7 @@ name: OpenZT2 Android ARM64 check
 on:
   workflow_dispatch:
 jobs:
-  check:
+  native:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -10,54 +10,50 @@ jobs:
           repository: overyonder/openzt2
           ref: dev
           path: openzt2
-      - uses: actions/checkout@v4
-        with:
-          path: kit
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.97.1
-          targets: aarch64-linux-android
-      - run: python3 kit/scripts/apply_android_feature_patch.py openzt2
-      - name: Tambah titik masuk Android
+      - name: Pasang alat build
         run: |
-          printf '\n[lib]\ncrate-type = ["rlib", "cdylib"]\n' >> openzt2/crates/game/Cargo.toml
-          cat >> openzt2/crates/game/src/lib.rs <<'RUST'
-
-          #[cfg(target_os = "android")]
-          #[bevy::prelude::bevy_main]
-          fn main() {
-              run_game_application_from_process_arguments()
-                  .unwrap_or_else(|error| panic!("could not start OpenZT2: {error}"));
-          }
-          RUST
-      - name: Siapkan source vkd3d dan MojoShader
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake autoconf-archive libtool pkg-config flex bison libjson-perl mingw-w64-tools spirv-headers
+      - name: Ambil source
         run: |
           set -e
-          VREV=$(grep -oP 'vkd3d\.git\?rev=\K[0-9a-f]+' openzt2/flake.nix)
-          MREV=$(grep -oP 'icculus/mojoshader/\K[0-9a-f]+' openzt2/flake.nix)
           fetch() {
             git init -q "$1"
             git -C "$1" fetch -q --depth 1 "$2" "$3"
             git -C "$1" checkout -q FETCH_HEAD
           }
-          fetch vkd3d https://gitlab.winehq.org/wine/vkd3d.git "$VREV"
-          fetch mojoshader https://github.com/icculus/mojoshader.git "$MREV"
+          fetch vkd3d https://gitlab.winehq.org/wine/vkd3d.git "$(grep -oP 'vkd3d\.git\?rev=\K[0-9a-f]+' openzt2/flake.nix)"
+          fetch mojoshader https://github.com/icculus/mojoshader.git "$(grep -oP 'icculus/mojoshader/\K[0-9a-f]+' openzt2/flake.nix)"
           for p in openzt2/patches/vkd3d/*.patch; do patch -d vkd3d -p1 < "$p"; done
           for p in openzt2/patches/mojoshader/*.patch; do patch -d mojoshader -p1 < "$p"; done
-          mkdir -p deps/include/vkd3d deps/pkgconfig
-          cp vkd3d/include/*.h deps/include/vkd3d/
-          printf '%s\n' "Name: libvkd3d-shader" "Description: header saja" "Version: 2.0" \
-            "Cflags: -I$PWD/deps/include -I$PWD/deps/include/vkd3d" \
-            > deps/pkgconfig/libvkd3d-shader.pc
-      - name: Cek kompilasi
-        working-directory: openzt2
+          mkdir -p out spirv
+          cp -r /usr/include/spirv spirv/
+      - name: Build MojoShader
         run: |
-          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          export CC_aarch64_linux_android="$BIN/aarch64-linux-android26-clang"
-          export CXX_aarch64_linux_android="$BIN/aarch64-linux-android26-clang++"
-          export AR_aarch64_linux_android="$BIN/llvm-ar"
-          export PKG_CONFIG_ALLOW_CROSS=1
-          export PKG_CONFIG_PATH="$GITHUB_WORKSPACE/deps/pkgconfig"
-          export MOJOSHADER_DIR="$GITHUB_WORKSPACE/mojoshader"
-          cargo +1.97.1 check -p openzt2_game --target=aarch64-linux-android
+          cmake -S mojoshader -B build-mojo \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DBUILD_SHARED_LIBS=ON -DCOMPILER_SUPPORT=OFF
+          cmake --build build-mojo --target mojoshader -j4
+          find build-mojo -name 'libmojoshader*' -exec cp {} out/ \;
+      - name: Build vkd3d-shader
+        if: always()
+        run: |
+          set -e
+          BIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          cd vkd3d
+          ./autogen.sh
+          ./configure --host=aarch64-linux-android --disable-tests --disable-demos \
+            CC="$BIN/aarch64-linux-android26-clang" AR="$BIN/llvm-ar" \
+            RANLIB="$BIN/llvm-ranlib" STRIP="$BIN/llvm-strip" \
+            WIDL=x86_64-w64-mingw32-widl CPPFLAGS="-I$GITHUB_WORKSPACE/spirv" \
+            || { tail -n 60 config.log; exit 1; }
+          echo 'built: $(BUILT_SOURCES)' | make -f Makefile -f - built
+          make -j4 libvkd3d-shader.la
+          cp .libs/libvkd3d-shader.so* ../out/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: library-android
+          path: out/
