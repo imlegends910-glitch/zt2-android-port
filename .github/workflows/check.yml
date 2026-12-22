@@ -18,6 +18,18 @@ jobs:
           toolchain: 1.97.1
           targets: aarch64-linux-android
       - run: python3 kit/scripts/apply_android_feature_patch.py openzt2
+      - name: Tambah titik masuk Android
+        run: |
+          printf '\n[lib]\ncrate-type = ["rlib", "cdylib"]\n' >> openzt2/crates/game/Cargo.toml
+          cat >> openzt2/crates/game/src/lib.rs <<'RUST'
+
+          #[cfg(target_os = "android")]
+          #[bevy::prelude::bevy_main]
+          fn main() {
+              run_game_application_from_process_arguments()
+                  .unwrap_or_else(|error| panic!("could not start OpenZT2: {error}"));
+          }
+          RUST
       - name: Siapkan source vkd3d dan MojoShader
         run: |
           set -e
