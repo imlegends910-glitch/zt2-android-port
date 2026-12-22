@@ -451,10 +451,25 @@ jobs:
           path.write_text(text.replace(old, "let archive = ZipArchive::new(file)"), encoding="utf-8")
           print("PATCHED: faster archive indexing")
           PY
-      - name: Patch v1.2 (drag, animasi, ukur loading)
+      - name: Patch ukur loading
         run: |
           python3 - openzt2 <<'PY'
-          __V12__
+          import sys
+          from pathlib import Path
+
+          # Every 5 seconds, log total CPU ticks and file I/O counters of the app.
+          path = Path(sys.argv[1]) / "crates/game/src/lib.rs"
+          text = path.read_text(encoding="utf-8")
+          marker = "*total = (0.0, 0, 0.0);"
+          assert text.count(marker) == 1
+          code = r'''let io = std::fs::read_to_string("/proc/self/io").unwrap_or_default();
+          let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+          let cpu: u64 = stat.rsplit(')').next().unwrap_or("").split_whitespace()
+              .skip(11).take(2).filter_map(|v| v.parse::<u64>().ok()).sum();
+          bevy::log::info!("ZT2LOAD cpu_ticks={cpu} {}", io.replace('\n', " "));
+          '''
+          path.write_text(text.replace(marker, code + marker), encoding="utf-8")
+          print("PATCHED: loading measurement")
           PY
       - uses: Swatinem/rust-cache@v2
         with:
