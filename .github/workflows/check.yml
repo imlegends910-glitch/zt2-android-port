@@ -21,16 +21,41 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y autoconf automake autoconf-archive libtool pkg-config flex bison libjson-perl mingw-w64-tools spirv-headers
+      - name: Ambil cache source
+        id: src
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            vkd3d
+            mojoshader
+          key: native-src-${{ hashFiles('openzt2/flake.nix') }}
       - name: Ambil source
+        if: steps.src.outputs.cache-hit != 'true'
         run: |
           set -e
           fetch() {
             git init -q "$1"
-            git -C "$1" fetch -q --depth 1 "$2" "$3"
+            for i in 1 2 3 4 5 6; do
+              git -C "$1" fetch -q --depth 1 "$2" "$3" && break
+              [ "$i" = 6 ] && return 1
+              echo "Gagal mengunduh $1, coba lagi ($i)"
+              sleep $((i*30))
+            done
             git -C "$1" checkout -q FETCH_HEAD
           }
           fetch vkd3d https://gitlab.winehq.org/wine/vkd3d.git "$(grep -oP 'vkd3d\.git\?rev=\K[0-9a-f]+' openzt2/flake.nix)"
           fetch mojoshader https://github.com/icculus/mojoshader.git "$(grep -oP 'icculus/mojoshader/\K[0-9a-f]+' openzt2/flake.nix)"
+      - name: Simpan cache source
+        if: steps.src.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            vkd3d
+            mojoshader
+          key: ${{ steps.src.outputs.cache-primary-key }}
+      - name: Pasang patch
+        run: |
+          set -e
           for p in openzt2/patches/vkd3d/*.patch; do patch -d vkd3d -p1 < "$p"; done
           for p in openzt2/patches/mojoshader/*.patch; do patch -d mojoshader -p1 < "$p"; done
           mkdir -p out spirv
