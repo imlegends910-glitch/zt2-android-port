@@ -25,4 +25,4 @@ jobs:
           export CC_aarch64_linux_android="$BIN/aarch64-linux-android26-clang"
           export CXX_aarch64_linux_android="$BIN/aarch64-linux-android26-clang++"
           export AR_aarch64_linux_android="$BIN/llvm-ar"
-          cargo +1.97.1 check -p openzt2_game --target aarch64-linux
+          cargo +1.97.1 check -p openzt2_game --target=aarch64-linux-android
