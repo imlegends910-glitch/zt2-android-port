@@ -2,7 +2,7 @@ name: OpenZT2 Android ARM64 check
 on:
   workflow_dispatch:
 jobs:
-  native:
+  apk:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -10,6 +10,13 @@ jobs:
           repository: overyonder/openzt2
           ref: dev
           path: openzt2
+      - uses: actions/checkout@v4
+        with:
+          path: kit
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.97.1
+          targets: aarch64-linux-android
       - name: Pasang alat build
         run: |
           sudo apt-get update
@@ -38,7 +45,6 @@ jobs:
           cmake --build build-mojo --target mojoshader -j4
           find build-mojo -name 'libmojoshader*' -exec cp {} out/ \;
       - name: Build vkd3d-shader
-        if: always()
         run: |
           set -e
           BIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -52,8 +58,97 @@ jobs:
           echo 'built: $(BUILT_SOURCES)' | make -f Makefile -f - built
           make -j4 libvkd3d-shader.la
           cp .libs/libvkd3d-shader.so* ../out/
-      - uses: actions/upload-artifact@v4
-        if: always()
+      - name: Patch Android
+        run: |
+          python3 kit/scripts/apply_android_feature_patch.py openzt2
+          printf '\n[lib]\ncrate-type = ["rlib", "cdylib"]\n' >> openzt2/crates/game/Cargo.toml
+          cat >> openzt2/crates/game/src/lib.rs <<'RUST'
+
+          #[cfg(target_os = "android")]
+          #[bevy::prelude::bevy_main]
+          fn main() {
+              run_game_application_from_process_arguments()
+                  .unwrap_or_else(|error| panic!("could not start OpenZT2: {error}"));
+          }
+          RUST
+      - uses: Swatinem/rust-cache@v2
         with:
-          name: library-android
-          path: out/
+          workspaces: openzt2
+          cache-on-failure: true
+      - name: Build game
+        working-directory: openzt2
+        run: |
+          BIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          mkdir -p "$GITHUB_WORKSPACE/pc"
+          printf '%s\n' "Name: libvkd3d-shader" "Description: vkd3d" "Version: 2.0" \
+            "Cflags: -I$GITHUB_WORKSPACE/vkd3d/include" \
+            "Libs: -L$GITHUB_WORKSPACE/out -lvkd3d-shader" > "$GITHUB_WORKSPACE/pc/libvkd3d-shader.pc"
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          export CC_aarch64_linux_android="$BIN/aarch64-linux-android26-clang"
+          export CXX_aarch64_linux_android="$BIN/aarch64-linux-android26-clang++"
+          export AR_aarch64_linux_android="$BIN/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-L native=$GITHUB_WORKSPACE/out -C strip=symbols"
+          export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+          export PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_PATH="$GITHUB_WORKSPACE/pc"
+          export MOJOSHADER_DIR="$GITHUB_WORKSPACE/mojoshader"
+          cargo +1.97.1 build --release -p openzt2_game --lib --target=aarch64-linux-android
+      - name: Siapkan proyek APK
+        run: |
+          J=apk/app/src/main/jniLibs/arm64-v8a
+          mkdir -p "$J"
+          cp openzt2/target/aarch64-linux-android/release/libopenzt2_game.so out/*.so "$J/"
+          cp "$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$J/"
+          cat > apk/settings.gradle <<'EOT'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOT
+          echo 'android.useAndroidX=true' > apk/gradle.properties
+          cat > apk/app/build.gradle <<'EOT'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+              namespace 'com.zt2.port'
+              compileSdk 35
+              defaultConfig {
+                  applicationId 'com.zt2.port'
+                  minSdk 26
+                  targetSdk 35
+                  versionCode 1
+                  versionName '0.1'
+              }
+          }
+          dependencies {
+              implementation 'androidx.appcompat:appcompat:1.7.0'
+              implementation 'androidx.games:games-activity:4.0.0'
+          }
+          EOT
+          cat > apk/app/src/main/AndroidManifest.xml <<'EOT'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application android:label="ZT2 Port"
+                  android:theme="@style/Theme.AppCompat.NoActionBar">
+                  <activity android:name="com.google.androidgamesdk.GameActivity"
+                      android:exported="true"
+                      android:screenOrientation="sensorLandscape"
+                      android:configChanges="orientation|screenSize|screenLayout|keyboardHidden">
+                      <meta-data android:name="android.app.lib_name" android:value="openzt2_game" />
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOT
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.11.1
+      - run: gradle -p apk :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zt2-apk
+          path: apk/app/build/outputs/apk/debug/app-debug.apk
