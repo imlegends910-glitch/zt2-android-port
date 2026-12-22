@@ -72,6 +72,14 @@ jobs:
           fn point_to_android_game_files() {
               // Called first thing at startup, before the game reads the variable.
               unsafe { std::env::set_var("OPENZT2_Z2F_PATH", "/storage/emulated/0/ZT2") };
+              // Saves and settings go to the app's private folder.
+              let home = "/data/user/0/com.zt2.port/files";
+              for (name, sub) in [("HOME", ""), ("XDG_DATA_HOME", "/data"),
+                  ("XDG_CONFIG_HOME", "/config"), ("XDG_CACHE_HOME", "/cache")] {
+                  let path = format!("{home}{sub}");
+                  let _ = std::fs::create_dir_all(&path);
+                  unsafe { std::env::set_var(name, path) };
+              }
           }
 
           #[cfg(target_os = "android")]
