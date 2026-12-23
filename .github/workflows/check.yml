@@ -477,40 +477,6 @@ jobs:
           path.write_text(text.replace(old, "let archive = ZipArchive::new(file)"), encoding="utf-8")
           print("PATCHED: faster archive indexing")
           PY
-      - name: Patch ukur loading
-        run: |
-          python3 - openzt2 <<'PY'
-          import sys
-          from pathlib import Path
-
-          # Every 5 seconds, log total CPU ticks and file I/O counters of the app.
-          path = Path(sys.argv[1]) / "crates/game/src/lib.rs"
-          text = path.read_text(encoding="utf-8")
-          marker = "*total = (0.0, 0, 0.0);"
-          assert text.count(marker) == 1
-          code = r'''let io = std::fs::read_to_string("/proc/self/io").unwrap_or_default();
-          let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
-          let cpu: u64 = stat.rsplit(')').next().unwrap_or("").split_whitespace()
-              .skip(11).take(2).filter_map(|v| v.parse::<u64>().ok()).sum();
-          bevy::log::info!("ZT2LOAD cpu_ticks={cpu} {}", io.replace('\n', " "));
-          let mut threads: Vec<(u64, String)> = std::fs::read_dir("/proc/self/task")
-              .into_iter().flatten().flatten()
-              .filter_map(|task| {
-                  let stat = std::fs::read_to_string(task.path().join("stat")).ok()?;
-                  let (head, tail) = stat.rsplit_once(')')?;
-                  let (id, name) = head.split_once(" (")?;
-                  let ticks: u64 = tail.split_whitespace().skip(11).take(2)
-                      .filter_map(|v| v.parse::<u64>().ok()).sum();
-                  Some((ticks, format!("{name}#{id}")))
-              })
-              .collect();
-          threads.sort_by(|a, b| b.0.cmp(&a.0));
-          threads.truncate(12);
-          bevy::log::info!("ZT2THREAD {threads:?}");
-          '''
-          path.write_text(text.replace(marker, code + marker), encoding="utf-8")
-          print("PATCHED: loading measurement")
-          PY
       - name: Patch perbaikan loading, simulasi, dan log kepala
         run: |
           python3 - openzt2 <<'PY'
@@ -734,6 +700,94 @@ jobs:
           }
 
           fn insert_native""")
+
+          # Idle staff searched every task against every object on each tick, all at
+          # once. Handle one idle staff member every 10th tick, and log slow searches.
+          staff = "zoo-staff/src/staff/idle_staff_task_selection/mod.rs"
+          replace(staff, """    >,
+          ) {
+              if idle.is_empty() {
+                  return;
+              }
+          """, """    >,
+              mut turn: Local<usize>,
+          ) {
+              if idle.is_empty() {
+                  return;
+              }
+              *turn = turn.wrapping_add(1);
+              if *turn % 10 != 0 {
+                  return;
+              }
+              let chosen = (*turn / 10) % idle.iter().count().max(1);
+              let search_started = std::time::Instant::now();
+          """)
+          replace(staff, "    for (staff, role, transform, world, mode, mut random) in &mut idle {",
+                  """    let _timer = Zt2SlowSearch(search_started);
+              for (staff, role, transform, world, mode, mut random) in idle.iter_mut().skip(chosen).take(1) {""")
+          path = root / staff
+          path.write_text(path.read_text(encoding="utf-8") + """
+          struct Zt2SlowSearch(std::time::Instant);
+
+          impl Drop for Zt2SlowSearch {
+              fn drop(&mut self) {
+                  if self.0.elapsed().as_millis() > 20 {
+                      bevy::log::info!("ZT2SLOW staff task search {:?}", self.0.elapsed());
+                  }
+              }
+          }
+          """, encoding="utf-8")
+
+          # Blinking: every newly loaded clip rebuilt the animation graph and reset all
+          # players using it. Append the new clips to the existing graph instead.
+          player = "world/src/animation_playback/standard_bevy_animation_player_projection/mod.rs"
+          replace(player, """        // Clips that load on demand join the set after its graph was built;
+          """, """        if let Some(cached) = cached_animation_graphs.get_mut(&animation_set_asset_id) {
+                      let known = cached.clip_node_indexes.len();
+                      if known < animation_set_asset.animation_clips.len() {
+                          if let Some(mut graph) =
+                              bevy_animation_graph_assets.get_mut(&cached.animation_graph_handle)
+                          {
+                              let root = graph.root;
+                              for clip in &animation_set_asset.animation_clips[known..] {
+                                  let node = graph.add_clip(clip.animation_clip_handle.clone(), 1.0, root);
+                                  cached.clip_node_indexes.push(node);
+                              }
+                          }
+                      }
+                  }
+                  // Clips that load on demand join the set after its graph was built;
+          """)
+
+          # Newly placed animals stood still: if the top task has an unfinished action,
+          # nothing starts, and without a delay the same task wins again every tick.
+          # Put it on a 60 s cooldown so another task gets a turn. Also let each idle
+          # animal choose once every 10 ticks instead of every tick.
+          tasks = "animals/src/animal_behavior/autonomous_task_selection/mod.rs"
+          replace(tasks, "        Local<AnimalSubjectTaskIndex>,\n    ),",
+                  "        Local<AnimalSubjectTaskIndex>,\n        Local<u64>,\n    ),")
+          replace(tasks, "    (documents, assets, mut subject_tasks): (",
+                  "    (documents, assets, mut subject_tasks, mut turn): (")
+          replace(tasks, "    for (animal, facts, mut random, cooldowns) in &mut animals {\n",
+                  """    *turn = turn.wrapping_add(1);
+              for (animal, facts, mut random, cooldowns) in &mut animals {
+                  if (animal.to_bits().wrapping_add(*turn)) % 10 != 0 {
+                      continue;
+                  }
+          """)
+          replace(tasks, """            if let Some(delay_ticks) = delay_ticks {
+                          cooldowns.start(task.id, clock.tick, delay_ticks);
+                      }
+                      continue;
+          """, """            let minute = u64::from(definitions.timing().fixed_hz) * 60;
+                      cooldowns.start(task.id, clock.tick, delay_ticks.unwrap_or(minute));
+                      bevy::log::info!("ZT2BEHAVE {animal} skips unsupported task {}", task.name);
+                      continue;
+          """)
+          replace(tasks, "        let execution_id = execution_sequence.next();\n",
+                  """        bevy::log::info!("ZT2BEHAVE {animal} starts {}", task.name);
+                  let execution_id = execution_sequence.next();
+          """)
 
           PY
       - name: Patch tambah thread loading
