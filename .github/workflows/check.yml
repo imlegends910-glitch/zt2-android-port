@@ -629,6 +629,27 @@ jobs:
           path.write_text(text, encoding="utf-8")
           print("PATCHED: catch-up limit")
           PY
+      - name: Patch tambah thread loading
+        run: |
+          python3 - openzt2 <<'PY'
+          import sys
+          from pathlib import Path
+
+          # Slow UI documents must not block animation clips: use 4 IO threads.
+          path = Path(sys.argv[1]) / "crates/game/src/lib.rs"
+          text = path.read_text(encoding="utf-8")
+          plugins = "let default_plugins = DefaultPlugins\n"
+          assert text.count(plugins) == 1
+          extra = """        .set({
+                      let mut pool = bevy::app::TaskPoolPlugin::default();
+                      pool.task_pool_options.io.min_threads = 4;
+                      pool.task_pool_options.io.max_threads = 4;
+                      pool
+                  })
+          """
+          path.write_text(text.replace(plugins, plugins + extra), encoding="utf-8")
+          print("PATCHED: 4 IO threads")
+          PY
       - name: Ambil source loader menu
         uses: actions/upload-artifact@v4
         with:
