@@ -588,6 +588,117 @@ jobs:
               """        bevy::log::info!("ZT2HEAD bound {attachment} to {:?}", names.get(joint));
                   commands
                       .entity(attachment)""")
+          # Smoother frames: at most 3 simulation ticks a frame.
+          replace(
+              "simulation-time/src/simulation_time_world_lifecycle/mod.rs",
+              "std::time::Duration::from_millis(50);",
+              "std::time::Duration::from_millis(30);",
+          )
+
+          # Listing a folder scanned every archive entry. The keys are sorted, so
+          # read only the range under that folder.
+          listing = "z2f/src/archive_reading/mod.rs"
+          replace(listing, """            .keys()
+                      .chain(&state.resolved_directories)
+          """, """            .range(path.clone()..)
+                      .map(|(candidate, _)| candidate)
+                      .take_while(|candidate| candidate.starts_with(&path))
+                      .chain(
+                          state
+                              .resolved_directories
+                              .range(path.clone()..)
+                              .take_while(|candidate| candidate.starts_with(&path)),
+                      )
+          """)
+
+          # Time each stage of loading a UI file.
+          lower = "game-assets/src/ui_document/source/mod.rs"
+          replace(lower, "    let documents = load_primary_supporting",
+                  "    let started = std::time::Instant::now();\n    let documents = load_primary_supporting")
+          replace(lower, "    let dependencies = selected_ui_source",
+                  """    bevy::log::info!("ZT2TIME {source_path} read={:?} files={}", started.elapsed(), documents.len());
+              let started = std::time::Instant::now();
+              let dependencies = selected_ui_source""")
+          replace(lower, "    let rail_cameras =",
+                  """    bevy::log::info!("ZT2TIME {source_path} dependencies={:?}", started.elapsed());
+              let started = std::time::Instant::now();
+              let rail_cameras =""")
+          replace(lower, "    Ok(LoweredUiDocumentAndRailCameraAssets {",
+                  """    bevy::log::info!("ZT2TIME {source_path} lower={:?}", started.elapsed());
+              Ok(LoweredUiDocumentAndRailCameraAssets {""")
+
+          # Heads: show whether staff get one, and which node attachments find their node.
+          replace(
+              "zoo-state/src/staff/staff_presentation_variant_selection/mod.rs",
+              "    if let Some((head, prefab)) = variant\n",
+              """    bevy::log::info!(
+                  "ZT2HEAD staff joint={:?} scene={}",
+                  variant.head.as_ref().map(|head| &head.joint),
+                  variant.head.as_ref().is_some_and(|head| definitions.scene(head.prefab).is_some())
+              );
+              if let Some((head, prefab)) = variant
+          """,
+          )
+          named = "world/src/world_spawn/named_physical_presentation_projection/mod.rs"
+          replace(named, """        else {
+                      continue;
+                  };
+                  commands
+                      .entity(holder)""", """        else {
+                      continue;
+                  };
+                  bevy::log::info!("ZT2HEAD node found: {node_name}");
+                  commands
+                      .entity(holder)""")
+          replace(named, "    for (holder, attachment) in &pending {\n",
+                  """    *frames += 1;
+              if *frames % 300 == 0 {
+                  let missing: std::collections::BTreeSet<_> =
+                      pending.iter().map(|(_, a)| a.node.trim().to_owned()).collect();
+                  if !missing.is_empty() {
+                      bevy::log::info!("ZT2HEAD nodes missing: {missing:?}");
+                  }
+              }
+              for (holder, attachment) in &pending {
+          """)
+          replace(named, """    names: Query<&Name>,
+          ) {
+              for""" if False else """    names: Query<&Name>,
+          ) {
+              *frames""", """    names: Query<&Name>,
+              mut frames: Local<u32>,
+          ) {
+              *frames""")
+
+          # Animals standing still: log when each clip is asked for and when it is ready.
+          ops = "game-assets/src/animation/animation_set_asset_types/animation_set_asset_operations/mod.rs"
+          replace(ops, "        self.pending_animation_clip_source_asset_handles.push((\n",
+                  """        bevy::log::info!("ZT2ANIM request {animation_clip_asset_key}");
+                  self.pending_animation_clip_source_asset_handles.push((
+          """)
+          replace(
+              "game-assets/src/animation/animation_set_clip_hydration/mod.rs",
+              "        animation_set_asset\n            .animation_clips\n            .push(loaded_animation_clip_record);",
+              """        info!("ZT2ANIM ready {}", loaded_animation_clip_record.animation_clip_asset_key);
+                  animation_set_asset
+                      .animation_clips
+                      .push(loaded_animation_clip_record);""",
+          )
+
+          # Run the simulation at 50 ticks a second instead of 100. The tick length
+          # feeds both the rate and the length of a zoo day, so game time stays the same.
+          timing = "game-assets/src/world_definitions/timing/mod.rs"
+          replace(timing, "    let fixed_hz = (1.0 / simulation.interval_seconds).round();",
+                  "    let interval = simulation.interval_seconds.max(if cfg!(target_os = \"android\") { 0.02 } else { 0.0 });\n    let fixed_hz = (1.0 / interval).round();")
+          replace(timing, "(SECONDS_PER_DAY / (simulation.interval_seconds * time_scale)).round();",
+                  "(SECONDS_PER_DAY / (interval * time_scale)).round();")
+          # 60 ms is 3 ticks of 20 ms: full game speed down to about 17 FPS.
+          replace(
+              "simulation-time/src/simulation_time_world_lifecycle/mod.rs",
+              "std::time::Duration::from_millis(30);",
+              "std::time::Duration::from_millis(60);",
+          )
+
           PY
       - name: Patch tambah thread loading
         run: |
