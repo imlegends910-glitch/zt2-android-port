@@ -608,6 +608,32 @@ jobs:
           path.write_text(text, encoding="utf-8")
           print("PATCHED: system profiler")
           PY
+      - name: Patch batasi catch-up simulasi
+        run: |
+          python3 - openzt2 <<'PY'
+          import sys
+          from pathlib import Path
+
+          # A slow frame must not trigger ~20 fixed steps in the next one.
+          path = Path(sys.argv[1]) / "crates/game/src/lib.rs"
+          text = path.read_text(encoding="utf-8")
+          marker = "fn add_android_touch_controls(app: &mut App) {\n"
+          assert text.count(marker) == 1
+          text = text.replace(marker, marker + "    app.add_systems(bevy::prelude::PostStartup, zt2_cap_catch_up);\n")
+          text += """
+          #[cfg(target_os = "android")]
+          fn zt2_cap_catch_up(mut time: bevy::prelude::ResMut<bevy::prelude::Time<bevy::time::Virtual>>) {
+              time.set_max_delta(std::time::Duration::from_millis(50));
+          }
+          """
+          path.write_text(text, encoding="utf-8")
+          print("PATCHED: catch-up limit")
+          PY
+      - name: Ambil source loader menu
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-loader-source
+          path: openzt2/crates/game-assets/src/ui_document
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: openzt2
