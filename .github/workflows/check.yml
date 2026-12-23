@@ -511,123 +511,83 @@ jobs:
           path.write_text(text.replace(marker, code + marker), encoding="utf-8")
           print("PATCHED: loading measurement")
           PY
-      - name: Patch profiler sistem
+      - name: Patch perbaikan loading, simulasi, dan log kepala
         run: |
           python3 - openzt2 <<'PY'
           import sys
           from pathlib import Path
 
-          # Every 5 seconds, log which Bevy systems and asset loads used the most time.
-          path = Path(sys.argv[1]) / "crates/game/src/lib.rs"
-          text = path.read_text(encoding="utf-8")
-          plugins = "let default_plugins = DefaultPlugins\n"
-          marker = "*total = (0.0, 0, 0.0);"
-          assert text.count(plugins) == 1 and text.count(marker) == 1
-          text = text.replace(plugins, plugins + "        .set(bevy::log::LogPlugin { custom_layer: zt2_profile_layer, ..Default::default() })\n")
-          text = text.replace(marker, "zt2_report_spans();\n" + marker)
-          text += r"""
-          static ZT2_SPANS: std::sync::Mutex<std::collections::BTreeMap<String, (u64, u32, u64)>> =
-              std::sync::Mutex::new(std::collections::BTreeMap::new());
+          root = Path(sys.argv[1]) / "crates"
 
-          thread_local! {
-              static ZT2_STARTS: std::cell::RefCell<Vec<(u64, std::time::Instant)>> =
-                  const { std::cell::RefCell::new(Vec::new()) };
-          }
+          def replace(file, old, new):
+              path = root / file
+              text = path.read_text(encoding="utf-8")
+              assert text.count(old) == 1, f"{file}: {old!r}"
+              path.write_text(text.replace(old, new), encoding="utf-8")
+              print(f"PATCHED: {file}")
 
-          struct Zt2Profiler;
-          struct Zt2Name(String);
-
-          impl bevy::log::tracing::field::Visit for Zt2Name {
-              fn record_debug(&mut self, field: &bevy::log::tracing::field::Field, value: &dyn std::fmt::Debug) {
-                  self.0.push_str(&format!(" {}={value:?}", field.name()));
-              }
-          }
-
-          impl<S> bevy::log::tracing_subscriber::Layer<S> for Zt2Profiler
-          where
-              S: bevy::log::tracing::Subscriber
-                  + for<'a> bevy::log::tracing_subscriber::registry::LookupSpan<'a>,
-          {
-              fn on_new_span(
-                  &self,
-                  attributes: &bevy::log::tracing::span::Attributes<'_>,
-                  id: &bevy::log::tracing::span::Id,
-                  context: bevy::log::tracing_subscriber::layer::Context<'_, S>,
-              ) {
-                  if let Some(span) = context.span(id) {
-                      let mut name = Zt2Name(attributes.metadata().name().to_string());
-                      attributes.record(&mut name);
-                      span.extensions_mut().insert(name);
-                  }
-              }
-
-              fn on_enter(&self, id: &bevy::log::tracing::span::Id, _: bevy::log::tracing_subscriber::layer::Context<'_, S>) {
-                  ZT2_STARTS.with_borrow_mut(|starts| starts.push((id.into_u64(), std::time::Instant::now())));
-              }
-
-              fn on_exit(&self, id: &bevy::log::tracing::span::Id, context: bevy::log::tracing_subscriber::layer::Context<'_, S>) {
-                  let start = ZT2_STARTS.with_borrow_mut(|starts| {
-                      let index = starts.iter().rposition(|(other, _)| *other == id.into_u64())?;
-                      Some(starts.remove(index).1)
+          # Every missing UI reference listed the ZT2 folder on slow Android storage.
+          # Read the folder once and reject names that are not in it.
+          replace(
+              "game-assets/src/asset_source/mod.rs",
+              """        [reference.clone(), parent.join(reference)]
+                      .into_iter()
+                      .find(|candidate| {
+          """,
+              """        static ROOT_NAMES: std::sync::OnceLock<BTreeSet<std::ffi::OsString>> =
+                      std::sync::OnceLock::new();
+                  let root_names = ROOT_NAMES.get_or_init(|| {
+                      std::fs::read_dir(&self.installation_root)
+                          .into_iter()
+                          .flatten()
+                          .filter_map(Result::ok)
+                          .map(|entry| entry.file_name().to_ascii_lowercase())
+                          .collect()
                   });
-                  let (Some(start), Some(span)) = (start, context.span(id)) else {
-                      return;
-                  };
-                  let used = start.elapsed().as_micros() as u64;
-                  let extensions = span.extensions();
-                  let Some(name) = extensions.get::<Zt2Name>() else {
-                      return;
-                  };
-                  let mut spans = ZT2_SPANS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                  let entry = spans.entry(name.0.clone()).or_default();
-                  entry.0 += used;
-                  entry.1 += 1;
-                  entry.2 = entry.2.max(used);
+                  [reference.clone(), parent.join(reference)]
+                      .into_iter()
+                      .filter(|candidate| {
+                          !cfg!(target_os = "android")
+                              || candidate
+                                  .components()
+                                  .next()
+                                  .is_some_and(|first| root_names.contains(first.as_os_str()))
+                      })
+                      .find(|candidate| {
+          """,
+          )
+
+          # Log when each UI file is ready, so load times can be read from log.txt.
+          replace(
+              "game-assets/src/ui_document/ui_document_asset_loading_and_labeled_subasset_construction/mod.rs",
+              "        .await?;\n        for (label, rail_camera_document)",
+              """        .await?;
+                  bevy::log::info!("ZT2UI ready {primary_source_path}");
+                  for (label, rail_camera_document)""",
+          )
+
+          # The game sets its own catch-up limit when a world loads: 25 ticks a frame.
+          replace(
+              "simulation-time/src/simulation_time_world_lifecycle/mod.rs",
+              "std::time::Duration::from_millis(250);",
+              "std::time::Duration::from_millis(50);",
+          )
+
+          # Diagnose missing heads: which attachments bind, and how many never do.
+          joints = "world/src/animation_playback/model_joint_attachment_binding/mod.rs"
+          replace(joints, "    for (attachment, binding) in &pending {\n",
+              """    let waiting = pending.iter().count();
+              *frames += 1;
+              if waiting > 0 && *frames % 100 == 0 {
+                  bevy::log::info!("ZT2HEAD waiting={waiting}");
               }
-          }
-
-          fn zt2_profile_layer(_: &mut App) -> Option<bevy::log::BoxedLayer> {
-              Some(Box::new(Zt2Profiler))
-          }
-
-          fn zt2_report_spans() {
-              let spans = std::mem::take(
-                  &mut *ZT2_SPANS.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
-              );
-              let mut spans: Vec<_> = spans.into_iter().collect();
-              spans.sort_by(|a, b| b.1 .0.cmp(&a.1 .0));
-              for (name, (total, count, longest)) in spans.into_iter().take(25) {
-                  bevy::log::info!(
-                      "ZT2SPAN total_ms={} count={count} max_ms={} {name}",
-                      total / 1000,
-                      longest / 1000
-                  );
-              }
-          }
-          """
-          path.write_text(text, encoding="utf-8")
-          print("PATCHED: system profiler")
-          PY
-      - name: Patch batasi catch-up simulasi
-        run: |
-          python3 - openzt2 <<'PY'
-          import sys
-          from pathlib import Path
-
-          # A slow frame must not trigger ~20 fixed steps in the next one.
-          path = Path(sys.argv[1]) / "crates/game/src/lib.rs"
-          text = path.read_text(encoding="utf-8")
-          marker = "fn add_android_touch_controls(app: &mut App) {\n"
-          assert text.count(marker) == 1
-          text = text.replace(marker, marker + "    app.add_systems(bevy::prelude::PostStartup, zt2_cap_catch_up);\n")
-          text += """
-          #[cfg(target_os = "android")]
-          fn zt2_cap_catch_up(mut time: bevy::prelude::ResMut<bevy::prelude::Time<bevy::time::Virtual>>) {
-              time.set_max_delta(std::time::Duration::from_millis(50));
-          }
-          """
-          path.write_text(text, encoding="utf-8")
-          print("PATCHED: catch-up limit")
+              for (attachment, binding) in &pending {
+          """)
+          replace(joints, "    parents: Query<&ChildOf>,\n) {", "    parents: Query<&ChildOf>,\n    mut frames: Local<u32>,\n) {")
+          replace(joints, "        commands\n            .entity(attachment)",
+              """        bevy::log::info!("ZT2HEAD bound {attachment} to {:?}", names.get(joint));
+                  commands
+                      .entity(attachment)""")
           PY
       - name: Patch tambah thread loading
         run: |
@@ -650,11 +610,6 @@ jobs:
           path.write_text(text.replace(plugins, plugins + extra), encoding="utf-8")
           print("PATCHED: 4 IO threads")
           PY
-      - name: Ambil source loader menu
-        uses: actions/upload-artifact@v4
-        with:
-          name: ui-loader-source
-          path: openzt2/crates/game-assets/src/ui_document
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: openzt2
@@ -676,7 +631,7 @@ jobs:
           export CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
           export PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_PATH="$GITHUB_WORKSPACE/pc"
           export MOJOSHADER_DIR="$GITHUB_WORKSPACE/mojoshader"
-          cargo +1.97.1 build --release -p openzt2_game --lib --target=aarch64-linux-android --features bevy/trace,bevy/debug
+          cargo +1.97.1 build --release -p openzt2_game --lib --target=aarch64-linux-android
       - name: Siapkan proyek APK
         run: |
           J=apk/app/src/main/jniLibs/arm64-v8a
