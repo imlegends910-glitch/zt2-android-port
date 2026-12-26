@@ -809,6 +809,38 @@ jobs:
                       for target in idle_task_targets(task, staff, world, &world_objects, |object| {
           """)
 
+          # Headless zookeepers: their head is attached by <parenting> inside the wetsuit
+          # component, but only <parentObj> was read.
+          replace(
+              "game-assets/src/world_definitions/lower/authored_staff_and_animal_catalogue_lowering/mod.rs",
+              """                    authored_type_family_elements_named(variant, "parentObj")
+                                  .into_iter()
+          """,
+              """                    authored_type_family_elements_named(variant, "parentObj")
+                                  .into_iter()
+                                  .chain(authored_type_family_elements_named(variant, "parenting"))
+          """,
+          )
+
+          # Headless guests: their head is hung on the first node called Link_Head,
+          # which is not visible. Use the animated-joint binding that staff heads use.
+          replace(named, "        let node = AssetId::from_key(&node_name.to_ascii_lowercase());\n",
+                  """        if node_name.eq_ignore_ascii_case("link_head") {
+                      commands
+                          .entity(holder)
+                          .insert((
+                              openzt2_world_state::animation_playback::model_joint_attachment_binding::PendingModelJointAttachment::new(
+                                  attachment.owner,
+                                  node_name,
+                              ),
+                              Visibility::Inherited,
+                          ))
+                          .remove::<PendingNamedPresentationNodeAttachment>();
+                      continue;
+                  }
+                  let node = AssetId::from_key(&node_name.to_ascii_lowercase());
+          """)
+
           PY
       - name: Patch tambah thread loading
         run: |
