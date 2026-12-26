@@ -789,6 +789,26 @@ jobs:
                   let execution_id = execution_sequence.next();
           """)
 
+          # Each staff search took 250-370 ms: every task looked up targets among all
+          # objects before checking that the task is for this staff member at all.
+          replace(staff, """            for target in idle_task_targets(task, staff, world, &world_objects, |object| {
+          """, """            let for_this_staff = task
+                          .candidate_eligibility_requirements
+                          .iter()
+                          .filter(|requirement| requirement.candidate_role == BehaviorCandidateRole::Subject)
+                          .all(|requirement| {
+                              candidate_requirements_are_satisfied(
+                                  std::slice::from_ref(requirement),
+                                  |_, required| subject_matches(required),
+                                  |_, _| true,
+                              )
+                          });
+                      if !for_this_staff {
+                          continue;
+                      }
+                      for target in idle_task_targets(task, staff, world, &world_objects, |object| {
+          """)
+
           PY
       - name: Patch tambah thread loading
         run: |
