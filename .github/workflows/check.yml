@@ -654,11 +654,11 @@ jobs:
                   "    let interval = simulation.interval_seconds.max(if cfg!(target_os = \"android\") { 0.02 } else { 0.0 });\n    let fixed_hz = (1.0 / interval).round();")
           replace(timing, "(SECONDS_PER_DAY / (simulation.interval_seconds * time_scale)).round();",
                   "(SECONDS_PER_DAY / (interval * time_scale)).round();")
-          # 60 ms is 3 ticks of 20 ms: full game speed down to about 17 FPS.
+          # 40 ms is 2 ticks of 20 ms: full game speed down to about 25 FPS.
           replace(
               "simulation-time/src/simulation_time_world_lifecycle/mod.rs",
               "std::time::Duration::from_millis(30);",
-              "std::time::Duration::from_millis(60);",
+              "std::time::Duration::from_millis(40);",
           )
 
           # The same UI file was planned up to three times (80 s each). Plan it once.
@@ -863,104 +863,6 @@ jobs:
           path.write_text(text.replace(plugins, plugins + extra), encoding="utf-8")
           print("PATCHED: 4 IO threads")
           PY
-      - name: Patch profiler sistem
-        run: |
-          python3 - openzt2 <<'PY'
-          import sys
-          from pathlib import Path
-
-          # Every 5 seconds, log which Bevy systems used the most time.
-          path = Path(sys.argv[1]) / "crates/game/src/lib.rs"
-          text = path.read_text(encoding="utf-8")
-          plugins = "let default_plugins = DefaultPlugins\n"
-          marker = "*total = (0.0, 0, 0.0);"
-          assert text.count(plugins) == 1 and text.count(marker) == 1
-          text = text.replace(plugins, plugins + "        .set(bevy::log::LogPlugin { custom_layer: zt2_profile_layer, ..Default::default() })\n")
-          text = text.replace(marker, "zt2_report_spans();\n" + marker)
-          text += r"""
-          static ZT2_SPANS: std::sync::Mutex<std::collections::BTreeMap<String, (u64, u32, u64)>> =
-              std::sync::Mutex::new(std::collections::BTreeMap::new());
-
-          thread_local! {
-              static ZT2_STARTS: std::cell::RefCell<Vec<(u64, std::time::Instant)>> =
-                  const { std::cell::RefCell::new(Vec::new()) };
-          }
-
-          struct Zt2Profiler;
-          struct Zt2Name(String);
-
-          impl bevy::log::tracing::field::Visit for Zt2Name {
-              fn record_debug(&mut self, field: &bevy::log::tracing::field::Field, value: &dyn std::fmt::Debug) {
-                  self.0.push_str(&format!(" {}={value:?}", field.name()));
-              }
-          }
-
-          impl<S> bevy::log::tracing_subscriber::Layer<S> for Zt2Profiler
-          where
-              S: bevy::log::tracing::Subscriber
-                  + for<'a> bevy::log::tracing_subscriber::registry::LookupSpan<'a>,
-          {
-              fn on_new_span(
-                  &self,
-                  attributes: &bevy::log::tracing::span::Attributes<'_>,
-                  id: &bevy::log::tracing::span::Id,
-                  context: bevy::log::tracing_subscriber::layer::Context<'_, S>,
-              ) {
-                  if let Some(span) = context.span(id) {
-                      let mut name = Zt2Name(attributes.metadata().name().to_string());
-                      attributes.record(&mut name);
-                      span.extensions_mut().insert(name);
-                  }
-              }
-
-              fn on_enter(&self, id: &bevy::log::tracing::span::Id, _: bevy::log::tracing_subscriber::layer::Context<'_, S>) {
-                  ZT2_STARTS.with_borrow_mut(|starts| starts.push((id.into_u64(), std::time::Instant::now())));
-              }
-
-              fn on_exit(&self, id: &bevy::log::tracing::span::Id, context: bevy::log::tracing_subscriber::layer::Context<'_, S>) {
-                  let start = ZT2_STARTS.with_borrow_mut(|starts| {
-                      let index = starts.iter().rposition(|(other, _)| *other == id.into_u64())?;
-                      Some(starts.remove(index).1)
-                  });
-                  let (Some(start), Some(span)) = (start, context.span(id)) else {
-                      return;
-                  };
-                  let used = start.elapsed().as_micros() as u64;
-                  let extensions = span.extensions();
-                  let Some(name) = extensions.get::<Zt2Name>() else {
-                      return;
-                  };
-                  let mut spans = ZT2_SPANS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                  let entry = spans.entry(name.0.clone()).or_default();
-                  entry.0 += used;
-                  entry.1 += 1;
-                  entry.2 = entry.2.max(used);
-              }
-          }
-
-          fn zt2_profile_layer(_: &mut App) -> Option<bevy::log::BoxedLayer> {
-              Some(Box::new(Zt2Profiler))
-          }
-
-          fn zt2_report_spans() {
-              let spans = std::mem::take(
-                  &mut *ZT2_SPANS.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
-              );
-              let mut spans: Vec<_> = spans.into_iter().collect();
-              spans.sort_by(|a, b| b.1 .0.cmp(&a.1 .0));
-              for (name, (total, count, longest)) in spans.into_iter().take(40) {
-                  bevy::log::info!(
-                      "ZT2SPAN total_ms={} count={count} max_ms={} {name}",
-                      total / 1000,
-                      longest / 1000
-                  );
-              }
-          }
-          """
-          path.write_text(text, encoding="utf-8")
-          print("PATCHED: system profiler")
-          PY
-
       - name: Patch perbaikan crash
         run: |
           python3 - openzt2 <<'PY'
@@ -1031,7 +933,57 @@ jobs:
                   "}",
                   "point_to_android_game_files();"]))
           PY
-          
+
+      - name: Patch tooltip nyangkut dan log kepala tamu
+        run: |
+          python3 - openzt2 <<'PY'
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1]) / "crates"
+
+          def replace(file, old, new):
+              path = root / file
+              text = path.read_text(encoding="utf-8")
+              assert text.count(old) == 1, f"{file}: {old!r}"
+              path.write_text(text.replace(old, new), encoding="utf-8")
+              print(f"PATCHED: {file}")
+
+          # Cursor tetap di posisi sentuhan terakhir, jadi tooltip tidak hilang.
+          # Setelah 1,5 detik tanpa sentuhan, pindahkan cursor ke luar layar.
+          lib = "game/src/lib.rs"
+          replace(lib, "    panning: bool,\n}", "    panning: bool,\n    idle: f32,\n}")
+          replace(lib, "    // [left, right, up, down, zoom in, zoom out]\n",
+              """    if state.fingers.is_empty() && state.primary.is_none() && !state.down {
+                  let before = state.idle;
+                  state.idle += time.delta_secs();
+                  if before < 1.5 && state.idle >= 1.5 {
+                      window_events.write(WindowEvent::CursorMoved(RawCursorMoved {
+                          window: entity,
+                          physical_position: bevy::math::DVec2::new(-1.0, -1.0),
+                      }));
+                  }
+              } else {
+                  state.idle = 0.0;
+              }
+
+              // [left, right, up, down, zoom in, zoom out]
+          """)
+
+          # Diagnosa tamu tanpa kepala: catat bagian apa saja yang dimiliki tiap objek.
+          replace("world/src/world_spawn/named_physical_presentation_projection/mod.rs",
+              "        // An unregistered scene never appears later.",
+              """        for part in &object.named_physical_presentations {
+                      bevy::log::info!(
+                          "ZT2PART {owner} def={:?} part={:?} required={} node={:?}",
+                          definition.0, part.name, part.required, part.attach_node
+                      );
+                  }
+                  if object.named_physical_presentations.is_empty() {
+                      bevy::log::info!("ZT2PART {owner} def={:?} none", definition.0);
+                  }
+                  // An unregistered scene never appears later.""")
+          PY
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: openzt2
@@ -1053,7 +1005,7 @@ jobs:
           export CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
           export PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_PATH="$GITHUB_WORKSPACE/pc"
           export MOJOSHADER_DIR="$GITHUB_WORKSPACE/mojoshader"
-          cargo +1.97.1 build --release -p openzt2_game --lib --target=aarch64-linux-android --features bevy/trace,bevy/debug
+          cargo +1.97.1 build --release -p openzt2_game --lib --target=aarch64-linux-android
       - name: Siapkan proyek APK
         run: |
           J=apk/app/src/main/jniLibs/arm64-v8a
@@ -1103,6 +1055,35 @@ jobs:
               </application>
           </manifest>
           EOT
+      - name: Layar penuh
+        run: |
+          D=apk/app/src/main/java/com/zt2/port
+          mkdir -p "$D"
+          cat > "$D/MainActivity.java" <<'EOT'
+          package com.zt2.port;
+
+          import androidx.core.view.WindowCompat;
+          import androidx.core.view.WindowInsetsCompat;
+          import androidx.core.view.WindowInsetsControllerCompat;
+          import com.google.androidgamesdk.GameActivity;
+
+          public class MainActivity extends GameActivity {
+              @Override
+              public void onWindowFocusChanged(boolean hasFocus) {
+                  super.onWindowFocusChanged(hasFocus);
+                  if (!hasFocus) return;
+                  WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+                  WindowInsetsControllerCompat bars =
+                      WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+                  bars.setSystemBarsBehavior(
+                      WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                  bars.hide(WindowInsetsCompat.Type.systemBars());
+              }
+          }
+          EOT
+          M=apk/app/src/main/AndroidManifest.xml
+          sed -i 's/com\.google\.androidgamesdk\.GameActivity/com.zt2.port.MainActivity/' "$M"
+          grep -q 'com.zt2.port.MainActivity' "$M"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
