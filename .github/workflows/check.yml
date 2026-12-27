@@ -1137,6 +1137,41 @@ jobs:
           path.write_text(text, encoding="utf-8")
           print("PATCHED: keeper head LOD")
           PY
+      - name: Patch log posisi duduk
+        run: |
+          python3 - openzt2 <<'PY'
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1]) / "crates/animals/src/animal_behavior/behavior_docking_execution/mod.rs"
+          text = path.read_text(encoding="utf-8")
+          old = "        occupancy.begin_redocking(actor);\n"
+          assert text.count(old) == 1
+          new = '''        bevy::log::info!(
+                      "ZT2DOCK {actor} -> {target} node={:?} subject={:?} radial={:?} slot={:?} point={local_point} forward={local_forward}",
+                      docking_action.target_node_name,
+                      docking_action.subject_node_name,
+                      docking_action.radial_distance_m,
+                      behavior_task.interaction_slot,
+                  );
+          '''
+          path.write_text(text.replace(old, new + old), encoding="utf-8")
+          print("PATCHED: dock log")
+          PY
+      - name: Patch staff tidak duduk di bangku
+        run: |
+          python3 - openzt2 <<'PY'
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1]) / "crates/zoo-staff/src/staff/idle_staff_task_selection/mod.rs"
+          text = path.read_text(encoding="utf-8")
+          old = "if !for_this_staff {"
+          assert text.count(old) == 1, f"cocok {text.count(old)} kali"
+          new = 'if !for_this_staff || format!("{}", task.name).to_ascii_lowercase().contains("waitbench") {'
+          path.write_text(text.replace(old, new), encoding="utf-8")
+          print("PATCHED: staff bench")
+          PY
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: openzt2
