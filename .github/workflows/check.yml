@@ -977,10 +977,33 @@ jobs:
               path.write_text(text, encoding="utf-8")
               print(f"PATCHED: {file}")
 
-          # 1. Buang patch Link_Head (diduga memicu panic animasi kepala tamu).
-          sub("world/src/world_spawn/named_physical_presentation_projection/mod.rs",
-              r'[ \t]*if node_name\.eq_ignore_ascii_case\("link_head"\) \{.*?(?=[ \t]*let node = AssetId::from_key)',
-              lambda m: "")
+                    # 1. Kepala tamu bukan badan: jangan beri animasi badan.
+          guest = "visitors/src/guests/guest_animation_owner_projection/mod.rs"
+          sub(guest,
+              r'pending: Query<\(Entity, &GuestBodyAnimationSetPending\)>,',
+              lambda m: """pending: Query<(
+                  Entity,
+                  &GuestBodyAnimationSetPending,
+                  Option<&openzt2_world_state::world_spawn::prefab_presentation_types::PrefabModel>,
+              )>,""")
+          sub(guest,
+              r'for \(model, request\) in &pending \{',
+              lambda m: "for (model, request, prefab_model) in &pending {")
+          sub(guest,
+              r'let initial_clip = definitions',
+              lambda m: """let set_path = &animation_set.model_asset_path;
+                  let fits = set_path.is_empty()
+                      || prefab_model.is_none_or(|prefab| {
+                          AssetId::from_virtual_path(
+                              &openzt2_game_assets::source_document::path::AssetPath::new(set_path).key(),
+                          ) == prefab.model
+                              || set_path.eq_ignore_ascii_case(&prefab.model_path)
+                      });
+                  if !fits {
+                      commands.entity(model).remove::<GuestBodyAnimationSetPending>();
+                      continue;
+                  }
+                  let initial_clip = definitions""")
 
           # 2. panic.txt ditambah (tidak ditimpa), lalu proses ditutup.
           sub("game/src/lib.rs",
