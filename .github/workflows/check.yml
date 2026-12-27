@@ -1053,6 +1053,90 @@ jobs:
           path.write_text(text.replace(old, new), encoding="utf-8")
           print("PATCHED: child heads")
           PY
+      - name: Patch kepala anak v2, duduk, pagar staff
+        run: |
+          python3 - openzt2 <<'PY'
+          import re, sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1]) / "crates"
+
+          def sub(file, pattern, new):
+              path = root / file
+              text = path.read_text(encoding="utf-8")
+              text, count = re.subn(pattern, lambda m: new, text, flags=re.S)
+              assert count == 1, f"{file}: cocok {count} kali: {pattern!r}"
+              path.write_text(text, encoding="utf-8")
+              print(f"PATCHED: {file}")
+
+          lower = "game-assets/src/world_definitions/lower/"
+
+          # 1. Kepala anak: ada dua binder "headObj", yang pertama kosong.
+          # Ambil binder pertama yang punya model.
+          sub(lower + "named_physical_presentation_source_lowering/mod.rs",
+              r"let scene = binders\s*\.iter\(\)\s*\.copied\(\)\s*\.find\(.*?\.and_then\(find_presentation_component\)",
+              """let scene = binders
+                                      .iter()
+                                      .copied()
+                                      .filter(|binder| {
+                                          binder.attribute_named_any(&["binderName"]).is_some_and(|name| {
+                                              source_document_names_are_semantically_equal(name, child)
+                                          })
+                                      })
+                                      .find_map(find_presentation_component)""")
+
+          # 2. Duduk berulang: tugas pada objek (bangku dll) diberi jeda minimal 60-90 detik.
+          tasks = "visitors/src/guests/guest_self_task_selection/mod.rs"
+          sub(tasks,
+              r"if let Some\(\[minimum, maximum\]\) =\s*task\.task_delay_seconds\.filter\(\|delay\| \*delay != \[0\.0, 0\.0\]\)\s*\{",
+              """let on_object = target != guest && paths.get(target).is_err();
+                  let mut delay = task.task_delay_seconds.unwrap_or([0.0, 0.0]);
+                  if on_object {
+                      delay = [delay[0].max(60.0), delay[1].max(90.0)];
+                  }
+                  bevy::log::info!("ZT2SIT {guest} task {} object={on_object} delay={delay:?}", task.name);
+                  if delay != [0.0, 0.0] {
+                      let [minimum, maximum] = delay;""")
+
+          # 3. Staff tembus pagar: pagar yang menahan tamu juga menahan staff.
+          # Gerbang tetap bisa dilewati.
+          sub(lower + "authored_fence_source_lowering/mod.rs",
+              r"FenceTraversalBlockingFlags::from_raw_flag_bits\(flag_bits\)",
+              """bevy::log::info!("ZT2FENCE {} flags={flag_bits}", record.key);
+              if flag_bits & FenceTraversalBlockingFlags::GUEST.raw_flag_bits() != 0 {
+                  flag_bits |= FenceTraversalBlockingFlags::STAFF.raw_flag_bits();
+              }
+              FenceTraversalBlockingFlags::from_raw_flag_bits(flag_bits)""")
+          PY
+      - name: Patch kepala zookeeper
+        run: |
+          python3 - openzt2 <<'PY'
+          import sys
+          from pathlib import Path
+
+          # Kepala zookeeper: rentang LOD di file NIF-nya 0,1,2,3,4 (bukan jarak seperti
+          # staff lain: 0,50,100,150,200), jadi dari kamera selalu tampil LOD paling kotak.
+          path = Path(sys.argv[1]) / "crates/game-assets/src/model_source/native_scene/nif_scene_prefab_lowering/mod.rs"
+          text = path.read_text(encoding="utf-8")
+
+          def replace(old, new):
+              global text
+              assert text.count(old) == 1, repr(old)
+              text = text.replace(old, new)
+
+          replace("            for (ordinal, child) in node.switch_node.node.child_refs.iter().enumerate() {\n                if *child < 0 {",
+          """            let keeper_head = document.source_path.as_str().to_ascii_lowercase().contains("keeperhead")
+                          && node.lod_levels.iter().all(|level| level.near_extent <= 10.0);
+                      let stretch = |distance: f32| {
+                          if keeper_head && distance <= 10.0 { distance * 50.0 } else { distance }
+                      };
+                      for (ordinal, child) in node.switch_node.node.child_refs.iter().enumerate() {
+                          if *child < 0 {""")
+          replace("range.map_or(0.0, |range| range.near_extent),", "range.map_or(0.0, |range| stretch(range.near_extent)),")
+          replace("range.map_or(0.0, |range| range.far_extent),", "range.map_or(0.0, |range| stretch(range.far_extent)),")
+          path.write_text(text, encoding="utf-8")
+          print("PATCHED: keeper head LOD")
+          PY
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: openzt2
