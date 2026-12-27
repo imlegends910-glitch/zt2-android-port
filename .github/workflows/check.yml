@@ -984,6 +984,75 @@ jobs:
                   }
                   // An unregistered scene never appears later.""")
           PY
+      - name: Patch kepala anak
+        run: |
+          python3 - openzt2 <<'PY'
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1]) / "crates/game-assets/src/world_definitions/lower/named_physical_presentation_source_lowering/mod.rs"
+          text = path.read_text(encoding="utf-8")
+          old = "    lower_station_construction_markers(&binders, scene_paths, &mut seen, &mut presentations);\n"
+          assert text.count(old) == 1
+          new = old + r'''    // Young guests end up with no head. Try every way a head can be authored,
+              // and log what the source file really says.
+              if record.key.to_ascii_lowercase().starts_with("guest_young") && presentations.is_empty() {
+                  for binder in binders.iter().copied() {
+                      let component = find_presentation_component(binder);
+                      bevy::log::info!(
+                          "ZT2KID {} binder={:?} required={:?} component={:?} model={:?}",
+                          record.key,
+                          binder.attribute_named_any(&["binderName"]),
+                          binder.attribute_named_any(&["required"]),
+                          component.map(|c| c.name.as_str()),
+                          component.and_then(|c| c.attribute_named_any(&["modelfile", "actorfile"]))
+                      );
+                  }
+                  for tag in ["parentObj", "parenting"] {
+                      for link in authored_type_family_elements_named(record, tag) {
+                          let child = link.attribute_named_any(&["child"]);
+                          let node = link.attribute_named_any(&["attachnode"]).map(str::trim);
+                          bevy::log::info!("ZT2KID {} {tag} child={child:?} node={node:?}", record.key);
+                          let (Some(child), Some(node)) = (child, node) else {
+                              continue;
+                          };
+                          if !node.to_ascii_lowercase().contains("head") || !presentations.is_empty() {
+                              continue;
+                          }
+                          let scene = binders
+                              .iter()
+                              .copied()
+                              .find(|binder| {
+                                  binder.attribute_named_any(&["binderName"]).is_some_and(|name| {
+                                      source_document_names_are_semantically_equal(name, child)
+                                  })
+                              })
+                              .and_then(find_presentation_component)
+                              .and_then(|c| c.attribute_named_any(&["modelfile", "actorfile"]))
+                              .and_then(|model| {
+                                  scene_paths.get(&canonicalize_source_document_record_key(model))
+                              });
+                          let Some(scene) = scene else {
+                              bevy::log::info!("ZT2KID {} head {child} has no model scene", record.key);
+                              continue;
+                          };
+                          presentations.push(WorldObjectNamedPhysicalPresentationDefinition {
+                              name: AssetId::from_key(&canonicalize_source_document_record_key(child)),
+                              prefab: AssetId::from_virtual_path(scene),
+                              scale: 1.0,
+                              required: true,
+                              initially_visible: true,
+                              attach_node: Some(node.to_owned()),
+                              inherit_attach_rotation: false,
+                              fade: None,
+                          });
+                      }
+                  }
+              }
+          '''
+          path.write_text(text.replace(old, new), encoding="utf-8")
+          print("PATCHED: child heads")
+          PY
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: openzt2
