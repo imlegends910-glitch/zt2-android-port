@@ -960,6 +960,55 @@ jobs:
           path.write_text(text, encoding="utf-8")
           print("PATCHED: system profiler")
           PY
+
+      - name: Patch perbaikan crash
+        run: |
+          python3 - openzt2 <<'PY'
+          import re, sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1]) / "crates"
+
+          def sub(file, pattern, new):
+              path = root / file
+              text = path.read_text(encoding="utf-8")
+              text, count = re.subn(pattern, lambda m: new(m), text, flags=re.S)
+              assert count == 1, f"{file}: {pattern!r} cocok {count} kali"
+              path.write_text(text, encoding="utf-8")
+              print(f"PATCHED: {file}")
+
+          # 1. Buang patch Link_Head (diduga memicu panic animasi kepala tamu).
+          sub("world/src/world_spawn/named_physical_presentation_projection/mod.rs",
+              r'[ \t]*if node_name\.eq_ignore_ascii_case\("link_head"\) \{.*?(?=[ \t]*let node = AssetId::from_key)',
+              lambda m: "")
+
+          # 2. panic.txt ditambah (tidak ditimpa), lalu proses ditutup.
+          sub("game/src/lib.rs",
+              r'let _ = std::fs::write\("/storage/emulated/0/ZT2/panic\.txt", info\.to_string\(\)\);\s*previous\(info\);',
+              lambda m: """{
+                      use std::io::Write;
+                      if let Ok(mut file) = std::fs::OpenOptions::new()
+                          .create(true)
+                          .append(true)
+                          .open("/storage/emulated/0/ZT2/panic.txt")
+                      {
+                          let _ = writeln!(file, "{info}");
+                      }
+                  }
+                  previous(info);
+                  std::process::exit(1);""")
+
+          # 3. Activity dibuat ulang di proses lama: tutup proses.
+          sub("game/src/lib.rs",
+              r'([ \t]*)point_to_android_game_files\(\);',
+              lambda m: "\n".join(m[1] + line for line in [
+                  "static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);",
+                  "if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {",
+                  "    std::process::exit(0);",
+                  "}",
+                  "point_to_android_game_files();"]))
+          PY
+          
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: openzt2
