@@ -1172,6 +1172,89 @@ jobs:
           path.write_text(text.replace(old, new), encoding="utf-8")
           print("PATCHED: staff bench")
           PY
+      - name: Patch jalan di tempat
+        run: |
+          python3 - openzt2 <<'PY'
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1]) / "crates/navigation/src/locomotion/spatial_index_and_docking_operations/mod.rs"
+          text = path.read_text(encoding="utf-8")
+          start = text.index("pub(crate) fn detect_stuck_agents(")
+
+          def replace(old, new):
+              global text
+              at = text.index(old, start)
+              text = text[:at] + new + text[at + len(old):]
+
+          replace("""    mut agents: Query<
+                  (
+          """, """    mut commands: Commands,
+              mut failed: MessageWriter<NavigationFailed>,
+              mut watched: Local<std::collections::HashMap<Entity, (u64, Vec3, u32)>>,
+              mut agents: Query<
+                  (
+                      Entity,
+                      Has<Docking>,
+          """)
+          replace("for (transform, route, mut destination, mut progress) in &mut agents {",
+                  """for (entity, docking, transform, route, mut destination, mut progress) in &mut agents {
+                  // Not 25 cm further after 400 ticks: give up, so the walk animation stops.
+                  let here = transform.translation();
+                  let id = destination.request_id as u64;
+                  let watch = watched.entry(entity).or_insert((id, here, 0));
+                  if watch.0 != id || watch.1.distance_squared(here) > 0.0625 {
+                      *watch = (id, here, 0);
+                  } else {
+                      watch.2 += 1;
+                  }
+                  if watch.2 >= 400 {
+                      watch.2 = 0;
+                      bevy::log::info!(
+                          "ZT2STUCK {entity} docking={docking} cursor={}/{} left={:.2}",
+                          route.cursor,
+                          route.points.len(),
+                          here.xz().distance(destination.world.xz())
+                      );
+                      commands.entity(entity).remove::<(Destination, Docking)>();
+                      failed.write(NavigationFailed {
+                          entity,
+                          request_id: destination.request_id,
+                          reason: NavigationFailure::NoRoute,
+                      });
+                      continue;
+                  }
+          """)
+          path.write_text(text, encoding="utf-8")
+          print("PATCHED: walking in place")
+          PY
+      - name: Patch log benda di tangan
+        run: |
+          python3 - openzt2 <<'PY'
+          import sys
+          from pathlib import Path
+
+          base = Path(sys.argv[1]) / "crates/animals/src/animal_behavior/behavior_object_attachment_execution"
+
+          def before(file, anchor, new):
+              path = base / file
+              text = path.read_text(encoding="utf-8")
+              assert text.count(anchor) == 1, f"{file}: {anchor!r}"
+              path.write_text(text.replace(anchor, new + anchor), encoding="utf-8")
+              print(f"PATCHED: {file}")
+
+          before("mod.rs", "        if action.attaches_target_held_prop() {\n",
+                 '''        if pending.is_none() {
+                      bevy::log::info!(
+                          "ZT2ITEM {actor} attach {:?} node={:?} anim={:?} target_prop={}",
+                          action.entity, action.subject_node, action.animation, action.attaches_target_held_prop()
+                      );
+                  }
+          ''')
+          before("detach/mod.rs", "    if detach_rule == AssetId::default() {\n",
+                 '''    bevy::log::info!("ZT2ITEM {holder} detach {item} rule={detach_rule:?}");
+          ''')
+          PY
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: openzt2
