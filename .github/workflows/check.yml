@@ -1255,6 +1255,36 @@ jobs:
                  '''    bevy::log::info!("ZT2ITEM {holder} detach {item} rule={detach_rule:?}");
           ''')
           PY
+      - name: Patch macet 13 cm sebelum tujuan
+        run: |
+          python3 - openzt2 <<'PY'
+          import sys
+          from pathlib import Path
+
+          # Rute dianggap selesai pada jarak radius agen/4, tapi docking menunggu jarak
+          # yang lebih kecil. Samakan, supaya karakter tidak berhenti di antaranya.
+          path = Path(sys.argv[1]) / "crates/navigation/src/locomotion/spatial_index_and_docking_operations/mod.rs"
+          text = path.read_text(encoding="utf-8")
+          start = text.index("pub(super) fn complete_docking(")
+
+          def replace(old, new):
+              global text
+              at = text.index(old, start)
+              text = text[:at] + new + text[at + len(old):]
+
+          replace("        Option<&LocomotionMode>,\n    )>,",
+                  "        Option<&LocomotionMode>,\n        Option<&openzt2_zoo_state::locomotion::locomotion_types::NavAgent>,\n    )>,")
+          replace("        locomotion_mode,\n    ) in &mut dockers",
+                  "        locomotion_mode,\n        agent,\n    ) in &mut dockers")
+          replace("if offset.length_squared() > docking.radius_m * docking.radius_m {",
+                  """let reach = docking
+                      .radius_m
+                      .max(agent.map_or(0.0, |agent| agent.radius_m * 0.25))
+                      .max(0.2);
+                  if offset.length_squared() > reach * reach {""")
+          path.write_text(text, encoding="utf-8")
+          print("PATCHED: docking reach")
+          PY
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: openzt2
